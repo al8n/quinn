@@ -383,20 +383,12 @@ pub(crate) struct PathResponses {
 }
 
 impl PathResponses {
-    pub(crate) fn push(&mut self, packet: u64, token: u64, remote: SocketAddr) {
+    pub(crate) fn push(&mut self, token: u64, remote: SocketAddr) {
         /// Arbitrary permissive limit to prevent abuse
         const MAX_PATH_RESPONSES: usize = 16;
-        let response = PathResponse {
-            packet,
-            token,
-            remote,
-        };
-        let existing = self.pending.iter_mut().find(|x| x.remote == remote);
-        if let Some(existing) = existing {
-            // Update a queued response
-            if existing.packet <= packet {
-                *existing = response;
-            }
+        let response = PathResponse { token, remote };
+        // Peers may repeat a challenge in many packets, and a single response answers all of them
+        if self.pending.contains(&response) {
             return;
         }
         if self.pending.len() < MAX_PATH_RESPONSES {
@@ -435,10 +427,8 @@ impl PathResponses {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 struct PathResponse {
-    /// The packet number the corresponding PATH_CHALLENGE was received in
-    packet: u64,
     token: u64,
     /// The address the corresponding PATH_CHALLENGE was received from
     remote: SocketAddr,
@@ -521,5 +511,23 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn path_responses_answer_each_challenge_once() {
+        let on_path = "203.0.113.1:4433".parse().unwrap();
+        let off_path = "203.0.113.2:4433".parse().unwrap();
+        let mut responses = PathResponses::default();
+
+        responses.push(1, on_path);
+        responses.push(2, on_path);
+        responses.push(1, on_path);
+        responses.push(1, off_path);
+
+        assert_eq!(responses.pop_off_path(on_path), Some((1, off_path)));
+        assert_eq!(responses.pop_off_path(on_path), None);
+        assert_eq!(responses.pop_on_path(on_path), Some(2));
+        assert_eq!(responses.pop_on_path(on_path), Some(1));
+        assert!(responses.is_empty());
     }
 }

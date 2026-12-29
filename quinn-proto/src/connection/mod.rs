@@ -894,10 +894,17 @@ impl Connection {
                 // `unwrap` guaranteed to succeed because `builder_storage` was populated just
                 // above.
                 let mut builder = builder_storage.take().unwrap();
-                trace!("PATH_RESPONSE {:08x} (off-path)", token);
-                buf.write(frame::FrameType::PATH_RESPONSE);
-                buf.write(token);
-                self.stats.frame_tx.path_response += 1;
+                // Answer all queued challenges from this address in a single datagram, so that a
+                // packet full of them doesn't trigger a burst of padded ones. The queue is short
+                // enough for them to fit.
+                let mut next = Some(token);
+                while let Some(token) = next {
+                    trace!("PATH_RESPONSE {:08x} (off-path)", token);
+                    buf.write(frame::FrameType::PATH_RESPONSE);
+                    buf.write(token);
+                    self.stats.frame_tx.path_response += 1;
+                    next = self.path_responses.pop_on_path(remote);
+                }
                 builder.pad_to(MIN_INITIAL_SIZE);
                 builder.finish_and_track(
                     now,
@@ -3014,7 +3021,7 @@ impl Connection {
                     close = Some(reason);
                 }
                 Frame::PathChallenge(token) => {
-                    self.path_responses.push(number, token, remote);
+                    self.path_responses.push(token, remote);
                     if remote == self.path.remote {
                         // PATH_CHALLENGE on active path, possible off-path packet forwarding
                         // attack. Send a non-probing packet to recover the active path.
@@ -3455,10 +3462,10 @@ impl Connection {
         }
 
         // PATH_RESPONSE
-        if buf.len() + 9 < max_size
-            && space_id == SpaceId::Data
-            && let Some(token) = self.path_responses.pop_on_path(self.path.remote)
-        {
+        while buf.len() + 9 < max_size && space_id == SpaceId::Data {
+            let Some(token) = self.path_responses.pop_on_path(self.path.remote) else {
+                break;
+            };
             sent.non_retransmits = true;
             sent.requires_padding = true;
             trace!("PATH_RESPONSE {:08x}", token);
@@ -3808,6 +3815,13 @@ impl Connection {
     #[cfg(test)]
     pub(crate) fn disable_peer_ack_frequency(&mut self) {
         self.peer_params.min_ack_delay = None;
+    }
+
+    /// Send a PATH_CHALLENGE with the given token on the current path
+    #[cfg(test)]
+    pub(crate) fn challenge_path(&mut self, token: u64) {
+        self.path.challenge = Some(token);
+        self.path.challenge_pending = true;
     }
 
     /// Send an IMMEDIATE_ACK frame to the remote endpoint

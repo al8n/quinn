@@ -4111,6 +4111,50 @@ fn migrate_detects_new_mtu_and_respects_original_peer_max_udp_payload_size() {
 }
 
 #[test]
+fn path_challenges_are_all_answered_in_one_datagram() {
+    let _guard = subscribe();
+    let mut pair = Pair::default();
+    let (client_ch, server_ch) = pair.connect();
+    pair.drive();
+
+    // Two challenges reach the client on the active path before it gets to answer the first
+    let before = pair.client_conn_mut(client_ch).stats();
+    for token in [1, 2] {
+        pair.server_conn_mut(server_ch).challenge_path(token);
+        pair.drive_server();
+    }
+    pair.drive_client();
+    let after = pair.client_conn_mut(client_ch).stats();
+    assert_eq!(
+        after.frame_tx.path_response - before.frame_tx.path_response,
+        2
+    );
+    assert_eq!(after.udp_tx.datagrams - before.udp_tx.datagrams, 1);
+    pair.drive();
+
+    // Two challenges reach the server from an address that the client only probes from
+    let before = pair.server_conn_mut(server_ch).stats();
+    let old_addr = pair.client.addr;
+    pair.client.addr = SocketAddr::new(
+        Ipv4Addr::new(127, 0, 0, 1).into(),
+        CLIENT_PORTS.lock().unwrap().next().unwrap(),
+    );
+    for token in [3, 4] {
+        pair.client_conn_mut(client_ch).challenge_path(token);
+        pair.drive_client();
+    }
+    pair.drive_server();
+    let after = pair.server_conn_mut(server_ch).stats();
+    assert_eq!(pair.server_conn_mut(server_ch).remote_address(), old_addr);
+    assert_eq!(
+        after.frame_tx.path_response - before.frame_tx.path_response,
+        2
+    );
+    // Only what was sent to the new address gets here
+    assert_eq!(pair.client.inbound.len(), 1);
+}
+
+#[test]
 fn migration_mtu_probes_respect_anti_amplification_limit() {
     let _guard = subscribe();
     let mut pair = Pair::default();
